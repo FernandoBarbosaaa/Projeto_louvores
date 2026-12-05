@@ -1,0 +1,23 @@
+# Ambientes virtuais Python
+.venv/
+venv/
+env/
+
+# Cache e arquivos compilados Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Banco de dados local e apresentações geradas
+data/*.db
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
+saida/*.pptx
+
+# Arquivos de sistema e IDEs
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
