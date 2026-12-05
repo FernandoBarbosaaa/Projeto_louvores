@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import tkinter as tk
 from datetime import datetime
 from pathlib import Path
@@ -12,8 +13,9 @@ from typing import Callable, List, Optional
 import customtkinter as ctk
 
 from ..database import DatabaseManager
+from ..excel_importer import buscar_letras_faltantes_biblioteca
 from ..models import ORIGEM_EXCEL, ORIGEM_MANUAL, STATUS_APROVADO, STATUS_OPTIONS, Louvor
-from ..pptx_generator import gerar_apresentacao_pptx
+from ..pptx_generator import gerar_apresentacoes_individuais_pptx
 from .add_song_dialog import AddSongDialog
 from .edit_song_dialog import EditSongDialog
 
@@ -68,6 +70,9 @@ class LibraryView(ctk.CTkFrame):
         self.pasta_saida_padrao = pasta_saida_padrao
         self.on_open_visual_config = on_open_visual_config
         self.on_status_message = on_status_message
+        self._buscando_faltantes = False
+        self._cancelar_busca = False
+        self._gerando_pptx = False
 
         _configurar_estilo_treeview()
         self._construir_ui()
@@ -190,14 +195,14 @@ class LibraryView(ctk.CTkFrame):
             command=self._limpar_filtros,
         ).grid(row=1, column=4, padx=(4, 8), pady=(2, 8))
 
-        # Dica de seleção múltipla
+        # Dica de seleção múltipla + botões Selecionar Todos / Desmarcar
         legenda = ctk.CTkFrame(painel_bib, fg_color="transparent")
         legenda.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 4))
         legenda.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(
             legenda,
             text=(
-                "Dica: duplo clique edita a letra  |  Use Ctrl ou Shift para selecionar várias músicas"
+                "Dica: duplo clique edita  |  Ctrl+A seleciona todos  |  Ctrl/Shift seleciona vários"
             ),
             text_color="#94A3B8",
             font=ctk.CTkFont(size=11),
@@ -206,7 +211,29 @@ class LibraryView(ctk.CTkFrame):
         self.lbl_contagem_filtro = ctk.CTkLabel(
             legenda, text="0 música(s)", text_color="#38BDF8", font=ctk.CTkFont(size=11, weight="bold")
         )
-        self.lbl_contagem_filtro.grid(row=0, column=1, sticky="e")
+        self.lbl_contagem_filtro.grid(row=0, column=1, sticky="e", padx=(8, 8))
+
+        ctk.CTkButton(
+            legenda,
+            text="Selecionar Todos",
+            width=118,
+            height=26,
+            fg_color="#1D4ED8",
+            hover_color="#1E40AF",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._selecionar_todos_biblioteca,
+        ).grid(row=0, column=2, padx=(0, 4))
+
+        ctk.CTkButton(
+            legenda,
+            text="Desmarcar",
+            width=82,
+            height=26,
+            fg_color="#334155",
+            hover_color="#475569",
+            font=ctk.CTkFont(size=11),
+            command=self._desmarcar_todos_biblioteca,
+        ).grid(row=0, column=3)
 
         # Tabela da Biblioteca
         tree_wrap = ctk.CTkFrame(painel_bib, fg_color="transparent")
@@ -240,6 +267,9 @@ class LibraryView(ctk.CTkFrame):
 
         self.tree_bib.grid(row=0, column=0, sticky="nsew")
         self.tree_bib.bind("<Double-1>", lambda _e: self._editar_selecionada())
+        self.tree_bib.bind("<Control-a>", self._selecionar_todos_biblioteca)
+        self.tree_bib.bind("<Control-A>", self._selecionar_todos_biblioteca)
+        self.tree_bib.bind("<<TreeviewSelect>>", lambda _e: self._atualizar_contagem_selecao())
 
         sb_bib = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.tree_bib.yview)
         self.tree_bib.configure(yscrollcommand=sb_bib.set)
@@ -286,6 +316,25 @@ class LibraryView(ctk.CTkFrame):
             command=self._gerar_pptx_somente_selecionadas_biblioteca,
         ).grid(row=0, column=3, sticky="ew", padx=(4, 0), pady=(0, 6))
 
+        self.btn_buscar_faltantes = ctk.CTkButton(
+            acoes_bib,
+            text="Buscar Letras Faltantes",
+            height=34,
+            fg_color="#0284C7",
+            hover_color="#0369A1",
+            command=self._buscar_letras_faltantes,
+        )
+        self.btn_buscar_faltantes.grid(row=1, column=0, columnspan=2, sticky="ew", padx=(0, 4), pady=(0, 6))
+
+        ctk.CTkButton(
+            acoes_bib,
+            text="Limpar Biblioteca",
+            height=34,
+            fg_color="#475569",
+            hover_color="#334155",
+            command=self._limpar_biblioteca,
+        ).grid(row=1, column=2, columnspan=2, sticky="ew", padx=(4, 0), pady=(0, 6))
+
         ctk.CTkButton(
             acoes_bib,
             text="Adicionar Selecionada(s) à Apresentação PowerPoint  ➜",
@@ -294,7 +343,7 @@ class LibraryView(ctk.CTkFrame):
             hover_color="#15803D",
             font=ctk.CTkFont(size=13, weight="bold"),
             command=self._adicionar_selecionadas_apresentacao,
-        ).grid(row=1, column=0, columnspan=4, sticky="ew")
+        ).grid(row=2, column=0, columnspan=4, sticky="ew")
 
         # ------------------------------------------------------------------
         # Coluna 1 (Direita): Lista da Apresentação PowerPoint (11.4 e 11.5)
@@ -345,6 +394,8 @@ class LibraryView(ctk.CTkFrame):
             self.tree_apres.column(cid, width=width, minwidth=34, anchor=anchor)
 
         self.tree_apres.grid(row=0, column=0, sticky="nsew")
+        self.tree_apres.bind("<Control-a>", self._selecionar_todos_apresentacao)
+        self.tree_apres.bind("<Control-A>", self._selecionar_todos_apresentacao)
         sb_ap = ttk.Scrollbar(tree_ap_wrap, orient="vertical", command=self.tree_apres.yview)
         self.tree_apres.configure(yscrollcommand=sb_ap.set)
         sb_ap.grid(row=0, column=1, sticky="ns")
@@ -423,15 +474,16 @@ class LibraryView(ctk.CTkFrame):
             ).grid(row=0, column=1, padx=(4, 8), pady=8)
 
         # Botão principal de geração do PowerPoint
-        ctk.CTkButton(
+        self.btn_gerar_pptx = ctk.CTkButton(
             painel_apres,
-            text="GERAR POWERPOINT (.PPTX)",
+            text="GERAR POWERPOINTS (1 POR LOUVOR)",
             height=46,
             fg_color="#2563EB",
             hover_color="#1D4ED8",
-            font=ctk.CTkFont(size=15, weight="bold"),
+            font=ctk.CTkFont(size=14, weight="bold"),
             command=self._gerar_pptx_da_fila,
-        ).grid(row=5, column=0, sticky="ew", padx=10, pady=(0, 10))
+        )
+        self.btn_gerar_pptx.grid(row=5, column=0, sticky="ew", padx=10, pady=(0, 10))
 
     @staticmethod
     def _criar_card_stat(
@@ -519,7 +571,37 @@ class LibraryView(ctk.CTkFrame):
                 tags=(tag,),
             )
 
-        self.lbl_contagem_filtro.configure(text=f"{len(louvores)} música(s) exibida(s)")
+        self._total_exibido_bib = len(louvores)
+        self._atualizar_contagem_selecao()
+
+    def _atualizar_contagem_selecao(self) -> None:
+        total = getattr(self, "_total_exibido_bib", len(self.tree_bib.get_children()))
+        qtd_sel = len(self.tree_bib.selection())
+        if qtd_sel > 0:
+            self.lbl_contagem_filtro.configure(
+                text=f"{total} exibida(s) | {qtd_sel} selecionada(s)"
+            )
+        else:
+            self.lbl_contagem_filtro.configure(text=f"{total} música(s) exibida(s)")
+
+    def _selecionar_todos_biblioteca(self, _event=None) -> str:
+        todos = self.tree_bib.get_children()
+        if todos:
+            self.tree_bib.selection_set(todos)
+            self.tree_bib.focus(todos[0])
+        self._atualizar_contagem_selecao()
+        return "break"
+
+    def _desmarcar_todos_biblioteca(self) -> None:
+        self.tree_bib.selection_remove(self.tree_bib.selection())
+        self._atualizar_contagem_selecao()
+
+    def _selecionar_todos_apresentacao(self, _event=None) -> str:
+        todos = self.tree_apres.get_children()
+        if todos:
+            self.tree_apres.selection_set(todos)
+            self.tree_apres.focus(todos[0])
+        return "break"
 
     def atualizar_apresentacao(self, manter_selecao_item_id: Optional[int] = None) -> None:
         for item in self.tree_apres.get_children():
@@ -605,6 +687,121 @@ class LibraryView(ctk.CTkFrame):
         self.atualizar_tudo()
         if self.on_status_message:
             self.on_status_message(f"{qtd} música(s) excluída(s) da biblioteca.")
+
+    def _limpar_biblioteca(self) -> None:
+        st = self.db.obter_estatisticas()
+        if st["total"] == 0:
+            messagebox.showinfo("Biblioteca vazia", "A biblioteca já está vazia.")
+            return
+        if not messagebox.askyesno(
+            "Limpar toda a biblioteca",
+            f"Tem certeza que deseja excluir TODAS as {st['total']} música(s) da biblioteca?\n"
+            "Essa ação também limpa a lista da apresentação atual e não pode ser desfeita.",
+        ):
+            return
+        removidos = self.db.limpar_biblioteca()
+        self.atualizar_tudo()
+        if self.on_status_message:
+            self.on_status_message(f"Biblioteca limpa ({removidos} música(s) removida(s)).")
+
+    def _buscar_letras_faltantes(self) -> None:
+        if self._buscando_faltantes:
+            self._cancelar_busca = True
+            self.btn_buscar_faltantes.configure(text="Cancelando busca...")
+            return
+
+        sel = self.tree_bib.selection()
+        if sel:
+            selecionadas_ids = [int(sid) for sid in sel]
+            alvos = [
+                lid
+                for lid in selecionadas_ids
+                if (l := self.db.obter_louvor(lid)) is not None and not l.letra.strip()
+            ]
+            if not alvos:
+                alvos = None
+        else:
+            alvos = None
+
+        qtd_sem_letra = (
+            len(alvos)
+            if alvos is not None
+            else self.db.obter_estatisticas()["sem_letra"]
+        )
+        if qtd_sem_letra == 0:
+            messagebox.showinfo(
+                "Tudo preenchido",
+                "Não há músicas sem letra na biblioteca no momento.",
+            )
+            return
+
+        escopo = (
+            f"{qtd_sem_letra} música(s) selecionada(s) sem letra"
+            if alvos is not None
+            else f"todas as {qtd_sem_letra} música(s) sem letra da biblioteca"
+        )
+        if not messagebox.askyesno(
+            "Buscar letras faltantes",
+            f"Deseja buscar letras online automaticamente para {escopo}?",
+        ):
+            return
+
+        self._buscando_faltantes = True
+        self._cancelar_busca = False
+        self.btn_buscar_faltantes.configure(
+            text="Cancelar Busca de Letras",
+            fg_color="#B91C1C",
+            hover_color="#991B1B",
+        )
+
+        def on_prog(atual: int, total: int, texto: str) -> None:
+            def _ui() -> None:
+                if self.on_status_message:
+                    self.on_status_message(texto)
+                if atual % 10 == 0 or atual == total:
+                    self.atualizar_tudo()
+
+            self.after(0, _ui)
+
+        def worker() -> None:
+            try:
+                resumo = buscar_letras_faltantes_biblioteca(
+                    db=self.db,
+                    louvor_ids=alvos,
+                    on_progresso=on_prog,
+                    cancelar_flag=lambda: self._cancelar_busca,
+                )
+                self.after(0, lambda: self._concluir_busca_faltantes(resumo, None))
+            except Exception as exc:
+                self.after(0, lambda: self._concluir_busca_faltantes(None, str(exc)))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _concluir_busca_faltantes(
+        self, resumo: Optional[dict], erro: Optional[str]
+    ) -> None:
+        self._buscando_faltantes = False
+        self._cancelar_busca = False
+        self._gerando_pptx = False
+        self.btn_buscar_faltantes.configure(
+            text="Buscar Letras Faltantes",
+            fg_color="#0284C7",
+            hover_color="#0369A1",
+        )
+        self.atualizar_tudo()
+
+        if erro:
+            messagebox.showerror("Erro ao buscar letras", erro)
+            return
+
+        assert resumo is not None
+        msg = (
+            f"Busca concluída: {resumo['encontradas']} letra(s) encontrada(s) "
+            f"de {resumo['total']} música(s) verificada(s)."
+        )
+        if self.on_status_message:
+            self.on_status_message(msg)
+        messagebox.showinfo("Busca de Letras Concluída", msg)
 
     # ------------------------------------------------------------------
     # Ações da Apresentação PowerPoint (11.4 e 11.5)
@@ -698,15 +895,43 @@ class LibraryView(ctk.CTkFrame):
         self._executar_geracao_pptx(louvores)
 
     def _executar_geracao_pptx(self, louvores: List[Louvor]) -> None:
-        sem_letra = [l.titulo for l in louvores if not l.letra.strip()]
+        if self._gerando_pptx:
+            messagebox.showinfo(
+                "Geração em andamento",
+                "Aguarde terminar a geração atual de PowerPoints.",
+            )
+            return
+
+        sem_letra = [l for l in louvores if not l.letra.strip()]
+        com_letra = [l for l in louvores if l.letra.strip()]
+
         if sem_letra:
-            if not messagebox.askyesno(
-                "Músicas sem letra",
-                "As seguintes músicas ainda não possuem letra cadastrada:\n- "
-                + "\n- ".join(sem_letra[:8])
-                + "\n\nDeseja gerar o PowerPoint mesmo assim?",
-            ):
-                return
+            amostra = "\n- ".join(l.titulo for l in sem_letra[:8])
+            extra = (
+                f"\n... e mais {len(sem_letra) - 8} música(s)."
+                if len(sem_letra) > 8
+                else ""
+            )
+            if com_letra:
+                escolha = messagebox.askyesnocancel(
+                    "Músicas sem letra na seleção",
+                    f"{len(sem_letra)} música(s) ainda não possuem letra cadastrada:\n"
+                    f"- {amostra}{extra}\n\n"
+                    f"• Sim: pular as sem letra e gerar somente as {len(com_letra)} com letra\n"
+                    f"• Não: gerar TODAS as {len(louvores)} (incluindo as sem letra)\n"
+                    f"• Cancelar: voltar",
+                )
+                if escolha is None:
+                    return
+                if escolha is True:
+                    louvores = com_letra
+            else:
+                if not messagebox.askyesno(
+                    "Músicas sem letra",
+                    f"As {len(sem_letra)} música(s) selecionada(s) não possuem letra cadastrada:\n"
+                    f"- {amostra}{extra}\n\nDeseja gerar os arquivos PowerPoint mesmo assim?",
+                ):
+                    return
 
         config = self.db.obter_config_visual()
         pasta_inicial = (
@@ -715,38 +940,82 @@ class LibraryView(ctk.CTkFrame):
             else self.pasta_saida_padrao
         )
         pasta_inicial.mkdir(parents=True, exist_ok=True)
-        nome_sugerido = f"Louvores_{datetime.now().strftime('%Y-%m-%d_%H%M')}.pptx"
 
-        caminho = filedialog.asksaveasfilename(
-            title="Salvar Apresentação PowerPoint",
+        pasta_escolhida = filedialog.askdirectory(
+            title="Escolher Pasta para Salvar 1 PowerPoint (.pptx) por Louvor",
             initialdir=str(pasta_inicial),
-            initialfile=nome_sugerido,
-            defaultextension=".pptx",
-            filetypes=[("Apresentação PowerPoint", "*.pptx")],
         )
-        if not caminho:
+        if not pasta_escolhida:
             return
 
-        try:
-            destino, total_slides = gerar_apresentacao_pptx(louvores, config, caminho)
-            # Atualiza última pasta de saída nas configurações salvas
-            config.pasta_saida = str(destino.parent)
-            self.db.salvar_config_visual(config)
+        pasta_destino = Path(pasta_escolhida)
+        self._gerando_pptx = True
+        self.btn_gerar_pptx.configure(state="disabled", text="Gerando PowerPoints...")
 
-            if self.on_status_message:
-                self.on_status_message(
-                    f"PowerPoint gerado: {destino.name} ({len(louvores)} música(s), {total_slides} slides)."
+        def on_prog(atual: int, total: int, texto: str) -> None:
+            if atual == 1 or atual % 5 == 0 or atual == total:
+                self.after(
+                    0,
+                    lambda t=texto: self.on_status_message(t)
+                    if self.on_status_message
+                    else None,
                 )
 
-            abrir = messagebox.askyesno(
-                "PowerPoint Gerado com Sucesso!",
-                f"Arquivo salvo em:\n{destino}\n\n"
-                f"Músicas incluídas: {len(louvores)}\n"
-                f"Total de slides: {total_slides}\n"
-                f"(Todas as configurações visuais salvas foram reutilizadas.)\n\n"
-                "Deseja abrir a apresentação agora?",
-            )
-            if abrir:
-                os.startfile(str(destino))
-        except Exception as exc:
-            messagebox.showerror("Erro ao gerar PowerPoint", str(exc))
+        def worker() -> None:
+            try:
+                arquivos, total_slides = gerar_apresentacoes_individuais_pptx(
+                    louvores, config, pasta_destino, on_progresso=on_prog
+                )
+                self.after(
+                    0,
+                    lambda: self._concluir_geracao_pptx(
+                        pasta_destino, config, arquivos, total_slides, None
+                    ),
+                )
+            except Exception as exc:
+                self.after(
+                    0,
+                    lambda err=str(exc): self._concluir_geracao_pptx(
+                        pasta_destino, config, [], 0, err
+                    ),
+                )
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _concluir_geracao_pptx(
+        self,
+        pasta_destino: Path,
+        config,
+        arquivos: List[Path],
+        total_slides: int,
+        erro: Optional[str],
+    ) -> None:
+        self._gerando_pptx = False
+        self.btn_gerar_pptx.configure(
+            state="normal", text="GERAR POWERPOINTS (1 POR LOUVOR)"
+        )
+
+        if erro:
+            messagebox.showerror("Erro ao gerar PowerPoints", erro)
+            return
+
+        config.pasta_saida = str(pasta_destino)
+        self.db.salvar_config_visual(config)
+
+        msg = (
+            f"{len(arquivos)} arquivo(s) PowerPoint (.pptx) gerado(s) em "
+            f"'{pasta_destino}' ({total_slides} slides no total)."
+        )
+        if self.on_status_message:
+            self.on_status_message(msg)
+
+        abrir = messagebox.askyesno(
+            "PowerPoints Gerados com Sucesso!",
+            f"Pasta de destino:\n{pasta_destino}\n\n"
+            f"Arquivos gerados (1 por louvor): {len(arquivos)}\n"
+            f"Total de slides: {total_slides}\n"
+            f"(Todas as configurações visuais salvas foram reutilizadas.)\n\n"
+            "Deseja abrir a pasta com os arquivos agora?",
+        )
+        if abrir:
+            os.startfile(str(pasta_destino))

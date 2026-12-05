@@ -136,6 +136,7 @@ class VisualConfigView(ctk.CTkFrame):
         self.var_caixa_alta = tk.BooleanVar()
         self.var_sombra = tk.BooleanVar()
         self.var_slide_titulo = tk.BooleanVar()
+        self.var_agrupar_repetidos = tk.BooleanVar()
 
         ctk.CTkCheckBox(
             flags, text="Negrito", variable=self.var_negrito, command=self._atualizar_preview
@@ -154,6 +155,12 @@ class VisualConfigView(ctk.CTkFrame):
             text="Incluir slide de título (nome + cantor)",
             variable=self.var_slide_titulo,
         ).grid(row=1, column=1, columnspan=2, sticky="w", pady=4)
+        ctk.CTkCheckBox(
+            flags,
+            text="Agrupar slides repetidos em sequência (exibir 2x, 3x...)",
+            variable=self.var_agrupar_repetidos,
+            command=self._atualizar_preview,
+        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=4)
 
         # --- Seção Cores e Fundo ---
         self._titulo_secao(form, "Cores e Imagem de Fundo", 8)
@@ -323,6 +330,7 @@ class VisualConfigView(ctk.CTkFrame):
         self.var_caixa_alta.set(c.caixa_alta)
         self.var_sombra.set(c.sombra_texto)
         self.var_slide_titulo.set(c.incluir_slide_titulo)
+        self.var_agrupar_repetidos.set(c.agrupar_slides_repetidos)
         self.slider_overlay.set(c.opacidade_overlay)
         self.opt_align_h.set(c.alinhamento_horizontal)
         self.opt_align_v.set(c.alinhamento_vertical)
@@ -388,6 +396,7 @@ class VisualConfigView(ctk.CTkFrame):
             margem_inferior=_float(self.entry_m_inf.get(), 0.7, 0.2, 3.0),
             max_linhas_por_slide=_int(self.entry_max_linhas.get(), 4, 1, 12),
             incluir_slide_titulo=self.var_slide_titulo.get(),
+            agrupar_slides_repetidos=self.var_agrupar_repetidos.get(),
             proporcao_slide=self.opt_proporcao.get(),
             pasta_saida=self._config.pasta_saida,
         )

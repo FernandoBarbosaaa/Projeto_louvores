@@ -248,6 +248,14 @@ class DatabaseManager:
             conn.execute("DELETE FROM louvores WHERE id = ?", (louvor_id,))
         self._normalizar_ordem_apresentacao()
 
+    def limpar_biblioteca(self) -> int:
+        """Exclui todos os louvores da biblioteca e limpa a fila de apresentação."""
+        with self._conectar() as conn:
+            total = conn.execute("SELECT COUNT(*) FROM louvores").fetchone()[0]
+            conn.execute("DELETE FROM apresentacao_itens")
+            conn.execute("DELETE FROM louvores")
+        return int(total)
+
     def obter_estatisticas(self) -> Dict[str, int]:
         with self._conectar() as conn:
             total = conn.execute("SELECT COUNT(*) FROM louvores").fetchone()[0]

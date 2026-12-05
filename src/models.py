@@ -84,6 +84,7 @@ class ConfiguracaoVisual:
     margem_inferior: float = 0.7
     max_linhas_por_slide: int = 4
     incluir_slide_titulo: bool = True
+    agrupar_slides_repetidos: bool = True
     proporcao_slide: str = "16:9"           # 16:9 ou 4:3
     pasta_saida: str = ""
 

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import io
+import re
 from pathlib import Path
-from typing import List, Tuple
+from typing import Callable, List, Optional, Tuple
 
 from PIL import Image, ImageDraw, ImageFont
 from pptx import Presentation
@@ -53,6 +54,37 @@ def dividir_letra_em_slides(letra: str, max_linhas_por_slide: int = 4) -> List[s
             for i in range(0, len(linhas), limite):
                 slides.append("\n".join(linhas[i : i + limite]))
     return slides
+
+
+def _chave_comparacao_slide(bloco: str) -> str:
+    """Normaliza o texto do slide para identificar repetições idênticas em sequência."""
+    linhas = []
+    for ln in bloco.splitlines():
+        s = re.sub(r"[^\w\s]", "", ln.lower(), flags=re.UNICODE)
+        s = re.sub(r"\s+", " ", s).strip()
+        if s:
+            linhas.append(s)
+    return "\n".join(linhas)
+
+
+def agrupar_slides_repetidos_sequencia(blocos: List[str]) -> List[Tuple[str, int]]:
+    """
+    Remove slides repetidos consecutivos (somente em sequência) e retorna
+    uma lista de tuplas (texto_slide, quantidade_repeticoes).
+    """
+    agrupados: List[Tuple[str, int]] = []
+    ultima_chave: Optional[str] = None
+
+    for bloco in blocos:
+        chave = _chave_comparacao_slide(bloco)
+        if agrupados and chave and chave == ultima_chave:
+            texto_anterior, qtd = agrupados[-1]
+            agrupados[-1] = (texto_anterior, qtd + 1)
+        else:
+            agrupados.append((bloco, 1))
+            ultima_chave = chave
+
+    return agrupados
 
 
 def _preparar_imagem_fundo_com_overlay(
@@ -143,10 +175,59 @@ def _aplicar_fundo_slide(
         fill.fore_color.rgb = _hex_para_rgbcolor(config.cor_fundo, (15, 23, 42))
 
 
+_WINDOWS_RESERVADOS = {
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
+def sanitizar_nome_arquivo(nome: str, max_len: int = 140) -> str:
+    """Remove caracteres inválidos para nomes de arquivo no Windows/Linux/macOS."""
+    limpo = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", nome or "")
+    limpo = re.sub(r"\s+", " ", limpo).strip(" .")
+    if not limpo:
+        limpo = "Louvor"
+    if limpo.upper() in _WINDOWS_RESERVADOS:
+        limpo = f"{limpo}_louvor"
+    if len(limpo) > max_len:
+        limpo = limpo[:max_len].rstrip(" .")
+    return limpo
+
+
+def nome_arquivo_louvor(louvor: Louvor) -> str:
+    """Gera o nome de arquivo .pptx padronizado para um louvor individual."""
+    base = (
+        f"{louvor.titulo.strip()} - {louvor.cantor.strip()}"
+        if louvor.cantor.strip()
+        else louvor.titulo.strip()
+    )
+    return f"{sanitizar_nome_arquivo(base)}.pptx"
+
+
+def _carregar_imagem_fundo_bytes(
+    config: ConfiguracaoVisual, bg_w: int, bg_h: int
+) -> bytes | None:
+    if config.imagem_fundo and Path(config.imagem_fundo).exists():
+        try:
+            buf = _preparar_imagem_fundo_com_overlay(
+                config.imagem_fundo, bg_w, bg_h, config.opacidade_overlay
+            )
+            return buf.getvalue()
+        except Exception:
+            return None
+    return None
+
+
 def gerar_apresentacao_pptx(
     louvores: List[Louvor],
     config: ConfiguracaoVisual,
     caminho_saida: str | Path,
+    _imagem_fundo_bytes_cache: bytes | None = None,
+    _usar_cache_imagem: bool = False,
 ) -> Tuple[Path, int]:
     """
     Gera um arquivo .pptx contendo somente os louvores fornecidos na ordem recebida,
@@ -171,15 +252,10 @@ def gerar_apresentacao_pptx(
 
     blank_layout = prs.slide_layouts[6]
 
-    imagem_fundo_bytes: bytes | None = None
-    if config.imagem_fundo and Path(config.imagem_fundo).exists():
-        try:
-            buf = _preparar_imagem_fundo_com_overlay(
-                config.imagem_fundo, bg_w, bg_h, config.opacidade_overlay
-            )
-            imagem_fundo_bytes = buf.getvalue()
-        except Exception:
-            imagem_fundo_bytes = None
+    if _usar_cache_imagem:
+        imagem_fundo_bytes = _imagem_fundo_bytes_cache
+    else:
+        imagem_fundo_bytes = _carregar_imagem_fundo_bytes(config, bg_w, bg_h)
 
     slide_w_in = prs.slide_width.inches
     slide_h_in = prs.slide_height.inches
@@ -241,9 +317,15 @@ def gerar_apresentacao_pptx(
         # 2) Slides da letra
         blocos = dividir_letra_em_slides(louvor.letra, config.max_linhas_por_slide)
         if not blocos:
-            blocos = [f"[{louvor.titulo}]\n(Letra ainda não cadastrada)"]
+            slides_com_rep: List[Tuple[str, int]] = [
+                (f"[{louvor.titulo}]\n(Letra ainda não cadastrada)", 1)
+            ]
+        elif getattr(config, "agrupar_slides_repetidos", True):
+            slides_com_rep = agrupar_slides_repetidos_sequencia(blocos)
+        else:
+            slides_com_rep = [(b, 1) for b in blocos]
 
-        for bloco in blocos:
+        for bloco, repeticoes in slides_com_rep:
             slide = prs.slides.add_slide(blank_layout)
             _aplicar_fundo_slide(slide, prs, config, imagem_fundo_bytes)
 
@@ -270,10 +352,87 @@ def gerar_apresentacao_pptx(
                 if config.sombra_texto:
                     _aplicar_sombra_run(run)
 
+            # Indicador discreto no canto inferior direito quando o slide repete em sequência
+            if repeticoes > 1:
+                badge_w = 1.6
+                badge_h = 0.7
+                badge_left = max(0.2, slide_w_in - max(0.35, right_in * 0.6) - badge_w)
+                badge_top = max(0.2, slide_h_in - max(0.25, bottom_in * 0.45) - badge_h)
+                tb_rep = slide.shapes.add_textbox(
+                    Inches(badge_left), Inches(badge_top), Inches(badge_w), Inches(badge_h)
+                )
+                tf_rep = tb_rep.text_frame
+                tf_rep.word_wrap = False
+                tf_rep.vertical_anchor = MSO_ANCHOR.BOTTOM
+                p_rep = tf_rep.paragraphs[0]
+                p_rep.alignment = PP_ALIGN.RIGHT
+                run_rep = p_rep.add_run()
+                run_rep.text = f"{repeticoes}X" if config.caixa_alta else f"{repeticoes}x"
+                run_rep.font.name = config.fonte_nome
+                run_rep.font.size = Pt(max(20, int(config.tamanho_fonte_letra * 0.72)))
+                run_rep.font.bold = True
+                run_rep.font.color.rgb = cor_titulo
+                if config.sombra_texto:
+                    _aplicar_sombra_run(run_rep)
+
             total_slides += 1
 
     prs.save(str(destino))
     return destino, total_slides
+
+
+def gerar_apresentacoes_individuais_pptx(
+    louvores: List[Louvor],
+    config: ConfiguracaoVisual,
+    pasta_saida: str | Path,
+    on_progresso: Optional[Callable[[int, int, str], None]] = None,
+) -> Tuple[List[Path], int]:
+    """
+    Gera um arquivo .pptx separado para cada louvor dentro de `pasta_saida`,
+    reutilizando as configurações visuais salvas e o cache da imagem de fundo.
+    Retorna (lista_caminhos_gerados, total_slides_somados).
+    """
+    if not louvores:
+        raise ValueError("Selecione pelo menos um louvor para gerar as apresentações.")
+
+    pasta = Path(pasta_saida)
+    pasta.mkdir(parents=True, exist_ok=True)
+
+    bg_w, bg_h = (1280, 960) if config.proporcao_slide == "4:3" else (1600, 900)
+    imagem_cache = _carregar_imagem_fundo_bytes(config, bg_w, bg_h)
+
+    arquivos: List[Path] = []
+    nomes_usados: dict[str, int] = {}
+    total_slides = 0
+    total = len(louvores)
+
+    for idx, louvor in enumerate(louvores, start=1):
+        nome_padrao = nome_arquivo_louvor(louvor)
+        chave = nome_padrao.lower()
+        cont = nomes_usados.get(chave, 0) + 1
+        nomes_usados[chave] = cont
+
+        if cont > 1:
+            stem = Path(nome_padrao).stem
+            nome_final = f"{stem} ({cont}).pptx"
+        else:
+            nome_final = nome_padrao
+
+        destino = pasta / nome_final
+        caminho_salvo, slides_louvor = gerar_apresentacao_pptx(
+            [louvor],
+            config,
+            destino,
+            _imagem_fundo_bytes_cache=imagem_cache,
+            _usar_cache_imagem=True,
+        )
+        arquivos.append(caminho_salvo)
+        total_slides += slides_louvor
+
+        if on_progresso:
+            on_progresso(idx, total, f"Gerando PowerPoint ({idx}/{total}): {nome_final}")
+
+    return arquivos, total_slides
 
 
 def gerar_preview_slide_pil(
@@ -359,5 +518,17 @@ def gerar_preview_slide_pil(
             draw.text((x + 2, y + 2), ln, fill=(0, 0, 0), font=font)
         draw.text((x, y), ln, fill=cor_rgb, font=font)
         y += lh
+
+    if getattr(config, "agrupar_slides_repetidos", True):
+        cor_rep = _hex_para_rgb_tuple(config.cor_titulo, (250, 204, 21))
+        rep_txt = "2X" if config.caixa_alta else "2x"
+        bbox_r = draw.textbbox((0, 0), rep_txt, font=font)
+        rw = bbox_r[2] - bbox_r[0]
+        rh = bbox_r[3] - bbox_r[1]
+        rx = max(8, largura - max(12, margin_r // 2) - rw)
+        ry = max(8, altura - max(10, margin_b // 2) - rh - 4)
+        if config.sombra_texto:
+            draw.text((rx + 2, ry + 2), rep_txt, fill=(0, 0, 0), font=font)
+        draw.text((rx, ry), rep_txt, fill=cor_rep, font=font)
 
     return img

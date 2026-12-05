@@ -88,7 +88,7 @@ class ExcelBatchView(ctk.CTkFrame):
 
         self.lbl_arquivo = ctk.CTkLabel(
             box,
-            text="Nenhuma planilha selecionada. Colunas aceitas: Louvor/Música, Cantor/Intérprete e Letra (opcional).",
+            text="Nenhuma planilha selecionada. Colunas aceitas: Nome (ou Louvor/Música), Cantor (ou Intérprete) e Letra (opcional).",
             text_color="#94A3B8",
             anchor="w",
         )
@@ -311,7 +311,8 @@ class ExcelBatchView(ctk.CTkFrame):
         msg = (
             f"Importação concluída: {resumo['importados']} nova(s), "
             f"{resumo['duplicados']} já existente(s), "
-            f"{resumo['letras_encontradas']} letra(s) encontrada(s) automaticamente."
+            f"{resumo['letras_encontradas']} letra(s) encontrada(s), "
+            f"{resumo['sem_letra']} sem letra."
         )
         self.lbl_progresso.configure(text=msg, text_color="#4ADE80")
         if self.on_import_finished:
